@@ -37,6 +37,24 @@ TRUSTED_SP = f"http://localhost:{MAIN_PORT}/trusted/ http://127.0.0.1:{MAIN_PORT
 STATIC_NONCE = "hardcoded-nonce-2026"
 PIN = "4821"
 
+# One humorous leetspeak flag per challenge. Stored client-side in document.cookie
+# (Path=/ch/NN/ avoids collisions between challenges) and verified by /api/check.
+FLAGS = {
+    "01": "401EG{r3p0r7_0nly_15_ju57_4_rum0r}",
+    "02": "401EG{1nl1n3_15_f1n3_wh47_c0uld_g0_wr0ng}",
+    "03": "401EG{m37a_c5p_4lw4y5_4rr1v35_l47e}",
+    "04": "401EG{3v4l_15_ju57_c0d3_w17h_7ru57_155u35}",
+    "05": "401EG{d474_ur1_1_h4rdly_kn3w_ur1}",
+    "06": "401EG{7ru57_7h3_cdn_17_w1ll_c4ll_y0u_b4ck}",
+    "07": "401EG{4ngul4r_1_6_9_5_15_4_54ndb0x_w17h0u7_7h3_54nd}",
+    "08": "401EG{p47h5_4r3_5ugg3571v3_4f73r_4_r3d1r3c7}",
+    "09": "401EG{5elf_15_j50np_w17h_b3n3f175}",
+    "10": "401EG{7h3_n0nc3_15_v4l1d_7h3_l0c4710n_15_n07}",
+    "11": "401EG{4_n0nc3_7h47_n3v3r_ch4ng35_15_ju57_4_p455w0rd}",
+    "12": "401EG{7ru57_m3_7ru57_y0u_7ru57_7h3_g4dg37}",
+    "13": "401EG{y0ur_p1n_15_5p34k1ng_1n_53l3c70r5}",
+}
+
 GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
 JSONP_CALLBACK_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 
@@ -234,7 +252,7 @@ def shell(*, cid, title, diff, summary, learn, policy_display, inst_html, target
       <span>{esc(policy_label)}</span>
       <pre>{esc(policy_display)}</pre>
     </div>
-    <div id="solved-banner" class="solved-banner"{banner_hidden}>✅ Solved — your script executed under this CSP. Open <b>Show Inst</b> to check the explanation and make sure you know why.</div>
+    <div id="solved-banner" class="solved-banner"{banner_hidden}>✅ Solved — nice work! Open <b>Show Inst</b> to check the explanation and make sure you know why.</div>
   </section>
   <details class="inst card">
     <summary>Show Inst</summary>
@@ -243,6 +261,19 @@ def shell(*, cid, title, diff, summary, learn, policy_display, inst_html, target
   <section class="app card">
     <div class="app-bar"><span class="dot"></span><span>Target app</span><span class="url">/ch/{esc(cid)}/</span></div>
     <div class="app-body">{target_html}</div>
+  </section>
+  <section class="card flag-card" id="flag-card">
+    <h2>🚩 Capture the flag</h2>
+    <p class="hint">This challenge stores its flag in <code>document.cookie</code>. Open DevTools → Console, run
+    <code>document.cookie</code>, then paste the flag below to verify it and mark the challenge solved.</p>
+    <form id="flag-form" class="lab-form flag-form" data-cid="{esc(cid)}">
+      <label for="flag-input">Challenge {esc(cid)} flag (format <code>401EG&#123;...&#125;</code>)</label>
+      <div class="row">
+        <input id="flag-input" type="text" name="flag" placeholder="401EG&#123;...&#125;" autocomplete="off" spellcheck="false" autocapitalize="off">
+        <button type="submit">Check flag</button>
+      </div>
+    </form>
+    <p id="flag-result" class="flag-result" role="status" aria-live="polite"></p>
   </section>
 </main>
 </body>
@@ -830,6 +861,9 @@ def build_dashboard():
       In a real target you would use <code>alert(document.domain)</code>, cookie theft, etc.</li>
       <li>When the beacon arrives, the challenge flips to <b>SOLVED ✅</b> automatically. Use
       <a href="/api/reset">Reset progress</a> to start over.</li>
+      <li>Each challenge also sets a leetspeak joke flag in <code>document.cookie</code>. Run
+      <code>document.cookie</code> in the Console, then submit it in the <b>Capture the flag</b> card —
+      correct flags are verified by <code>/api/check</code> and mark the challenge solved.</li>
       <li>Challenge 13 is blind CSS exfiltration: it is solved when your CSS leaks the full 4-digit secret PIN to the
       CDN. Sneak a look at the <a href="/leaks">leak log</a> while you iterate.</li>
       <li>Keep DevTools open on the Console tab while testing — blocked loads show the exact CSP directive that refused them.</li>
@@ -1074,6 +1108,14 @@ class BaseLabHandler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._send(200, json.dumps(status_json()), content_type="application/json; charset=utf-8")
             return
+        if path == "/api/check":
+            cid = one(params, "c")
+            flag = one(params, "flag").strip()
+            correct = cid in FLAGS and flag == FLAGS[cid]
+            if correct:
+                mark_solved(cid)
+            self._send(200, json.dumps({"correct": correct}), content_type="application/json; charset=utf-8")
+            return
         if path == "/api/win":
             cid = one(params, "c")
             if cid in BUILDERS:
@@ -1130,6 +1172,7 @@ class BaseLabHandler(BaseHTTPRequestHandler):
             cid = m.group(1)
             headers, body = BUILDERS[cid](params, host)
             out_headers = dict(headers)
+            out_headers["Set-Cookie"] = f"flag={FLAGS[cid]}; Path=/ch/{cid}/; SameSite=Lax"
             self._send(200, body, headers=out_headers)
             return
 

@@ -293,6 +293,21 @@ details.inst > summary:hover { color: var(--accent); }
   cursor: pointer;
 }
 .lab-form button:hover { background: rgba(85, 230, 193, 0.22); }
+.lab-form button:disabled { opacity: 0.6; cursor: wait; }
+
+.flag-card { border-color: rgba(85, 230, 193, 0.35); }
+.flag-card h2 { margin-bottom: 6px; }
+.flag-card .hint { margin: 0 0 12px; }
+.flag-form label code { color: var(--accent); }
+.flag-result {
+  min-height: 1.5em;
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.flag-result.ok { color: var(--good); }
+.flag-result.err { color: var(--bad); }
 
 .browser {
   margin-top: 14px;

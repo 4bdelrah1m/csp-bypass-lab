@@ -1,6 +1,6 @@
 # CSP Bypass Lab
 
-A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the full exploit walkthrough, explanation, and a **Run this payload** button.
+A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the full exploit walkthrough, explanation, and a **Run this payload** button. Every challenge also stores a leetspeak flag in `document.cookie`, and a **Capture the flag** card verifies your answer.
 
 ## Run it
 
@@ -79,9 +79,36 @@ Deployment notes:
 3. Open **Show Inst**, read the explanation, then either click **Run this payload** or paste the payload into the target app's form yourself.
 4. Payloads call `win()` — a lab helper that beacons the server and pops an alert. The challenge flips to **SOLVED ✅** automatically (real-world equivalent: `alert(document.domain)`, cookie theft, etc.).
 5. Keep DevTools Console open while testing: blocked loads print the exact CSP directive that blocked them.
-6. Challenge 13 is solved when your CSS leaks the full 4-digit PIN to the CDN — watch the **Leak log** at `/leaks`.
+6. Each challenge page sets `flag=401EG{...}` in `document.cookie` (scoped to `/ch/NN/` so flags do not collide). Run `document.cookie` in the Console, paste the flag into **Capture the flag**, and submit — a correct flag is verified by `/api/check` and marks the challenge solved.
+7. Challenge 13 is solved when your CSS leaks the full 4-digit PIN to the CDN — watch the **Leak log** at `/leaks`.
 
 The dashboard also contains a condensed **“Read a CSP in 60 seconds”** workflow, a directive cheat sheet, and common traps.
+
+## Flags & humor
+
+Each challenge sets its own cookie on the challenge response:
+
+```http
+Set-Cookie: flag=401EG{...}; Path=/ch/NN/; SameSite=Lax
+```
+
+It is intentionally readable from JavaScript (`document.cookie`) — the flag is a CTF-style capture, not a server secret. Enter it in the **Capture the flag** form; `/api/check?c=NN&flag=...` returns `{"correct": true|false}` and marks the challenge solved when correct. Flags use the format `401EG{...}` with a leetspeak joke about that challenge:
+
+| # | Challenge | Flag |
+|---|---|---|
+| 01 | Report-Only is not enforced | `401EG{r3p0r7_0nly_15_ju57_4_rum0r}` |
+| 02 | unsafe-inline | `401EG{1nl1n3_15_f1n3_wh47_c0uld_g0_wr0ng}` |
+| 03 | Meta CSP applied too late | `401EG{m37a_c5p_4lw4y5_4rr1v35_l47e}` |
+| 04 | unsafe-eval | `401EG{3v4l_15_ju57_c0d3_w17h_7ru57_155u35}` |
+| 05 | data: URI scripts | `401EG{d474_ur1_1_h4rdly_kn3w_ur1}` |
+| 06 | JSONP on an allowlisted CDN | `401EG{7ru57_7h3_cdn_17_w1ll_c4ll_y0u_b4ck}` |
+| 07 | AngularJS CSTI from the allowlisted CDN | `401EG{4ngul4r_1_6_9_5_15_4_54ndb0x_w17h0u7_7h3_54nd}` |
+| 08 | Path allowlist + open redirect | `401EG{p47h5_4r3_5ugg3571v3_4f73r_4_r3d1r3c7}` |
+| 09 | 'self' + same-origin JSONP | `401EG{5elf_15_j50np_w17h_b3n3f175}` |
+| 10 | base-uri missing: hijack a nonce'd relative script | `401EG{7h3_n0nc3_15_v4l1d_7h3_l0c4710n_15_n07}` |
+| 11 | Hardcoded / reused nonce | `401EG{4_n0nc3_7h47_n3v3r_ch4ng35_15_ju57_4_p455w0rd}` |
+| 12 | strict-dynamic gadget | `401EG{7ru57_m3_7ru57_y0u_7ru57_7h3_g4dg37}` |
+| 13 | Blind CSS exfiltration | `401EG{y0ur_p1n_15_5p34k1ng_1n_53l3c70r5}` |
 
 ## Challenges
 
@@ -109,7 +136,7 @@ csp-lab/
 ├── angular.min.js          # vendored AngularJS v1.6.9 (MIT) served by the fake CDN
 ├── static/
 │   ├── lab.css             # lab UI styling
-│   └── lab.js              # win() helper, status polling, dashboard badges
+│   └── lab.js              # win() helper, flag form/checker, status polling, dashboard badges
 ├── cloudflare/
 │   ├── app-worker.mjs      # Worker source for the app origin
 │   └── cdn-worker.mjs      # Worker source for the fake CDN origin
@@ -127,5 +154,6 @@ csp-lab/
 
 - `/leaks` — fake CDN request log used by Challenge 13
 - `/api/status` — JSON of solved challenges
+- `/api/check?c=NN&flag=...` — verify a challenge flag (`{"correct": true|false}`); correct answers mark the challenge solved
 - `/api/reset` — clear progress and leak log
 - `http://localhost:8001/` — fake CDN index (lists hosted endpoints: `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, `/leak`)
