@@ -3,6 +3,10 @@ main = "cloudflare/cdn-worker.mjs"
 compatibility_date = "2026-12-08"
 workers_dev = true
 
+routes = [
+  { pattern = "cdn.csp.egyptorigin.com", custom_domain = true }
+]
+
 [assets]
 directory = "dist/cdn"
 binding = "ASSETS"

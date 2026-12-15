@@ -3,6 +3,9 @@
 
 const GIF = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), (c) => c.charCodeAt(0));
 const JSONP_CALLBACK_RE = /^[A-Za-z_$][A-Za-z0-9_$.]*$/;
+// Only Challenge 06 uses this CDN's JSONP endpoint for its flag. The flag is
+// returned only when the request comes from the Challenge 06 page.
+const FLAG_06 = '401EG{7ru57_7h3_cdn_17_w1ll_c4ll_y0u_b4ck}';
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' }[c]));
@@ -45,6 +48,21 @@ function noContent() {
   return new Response(null, { status: 204 });
 }
 
+function refererPath(request) {
+  const ref = request.headers.get('Referer');
+  if (!ref) return '';
+  try { return new URL(ref).pathname; } catch (e) { return ''; }
+}
+
+function jsonpJsResponse(cb, payload, flag, cid) {
+  let prefix = '';
+  if (flag && cid) {
+    const cookie = 'flag=' + flag + '; Path=/ch/' + cid + '/; SameSite=Lax';
+    prefix = 'document.cookie=' + JSON.stringify(cookie) + ';';
+  }
+  return prefix + cb + '(' + JSON.stringify(payload) + ');\n';
+}
+
 function notFound() {
   return htmlResponse(
     '<!doctype html><meta charset=utf-8><title>404</title>' +
@@ -59,10 +77,16 @@ function evilJs(cid) {
   return (
     '(function () {\n' +
     '  var id = ' + JSON.stringify(cid) + ';\n' +
-    "  (new Image()).src = location.origin + '/api/win?c=' + encodeURIComponent(id) + '&t=' + Date.now();\n" +
-    '  setTimeout(function () {\n' +
-    "    try { alert('CSP BYPASSED \u2705 \u2014 external script executed (id ' + id + ')'); } catch (e) {}\n" +
-    '  }, 30);\n' +
+    "  fetch(location.origin + '/api/claim', {\n" +
+    "    method: 'POST',\n" +
+    "    headers: { 'Content-Type': 'application/json' },\n" +
+    '    body: JSON.stringify({ c: id })\n' +
+    '  }).then(function (r) { return r.json(); }).then(function (d) {\n' +
+    "    if (d && d.flag) alert('CSP BYPASSED \u2705 \u2014 flag: ' + d.flag);\n" +
+    "    else alert('CSP BYPASSED \u2705 \u2014 external script executed, but claim failed');\n" +
+    '  }).catch(function () {\n' +
+    "    alert('CSP BYPASSED \u2705 \u2014 external script executed (id ' + id + ')');\n" +
+    '  });\n' +
     '})();\n'
   );
 }
@@ -139,12 +163,15 @@ async function route(request, env, url) {
     if (!JSONP_CALLBACK_RE.test(cb)) {
       return jsResponse('/* callback must be a simple JS identifier */', 400);
     }
+    if (refererPath(request) === '/ch/06/') {
+      return jsResponse(jsonpJsResponse(cb, FLAG_06, FLAG_06, '06'));
+    }
     const payload = {
       provider: 'fake-cdn',
       ok: true,
       hint: 'JSONP endpoint on an allowlisted origin — callback executed!',
     };
-    return jsResponse(cb + '(' + JSON.stringify(payload) + ');\n');
+    return jsResponse(jsonpJsResponse(cb, payload));
   }
 
   if (path === '/angular.min.js') {

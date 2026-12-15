@@ -1,6 +1,6 @@
 # CSP Bypass Lab
 
-A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the full exploit walkthrough, explanation, and a **Run this payload** button. Every challenge also stores a leetspeak flag in `document.cookie`, and a **Capture the flag** card verifies your answer.
+A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the walkthrough and exploit payload. **Show Inst starts locked** so you have to build the exploit yourself: capture the flag with the challenge payload, submit it, and the full walkthrough unlocks. Flags are not present in the page source or in `document.cookie` on initial load — they are released server-side only after the exploit runs.
 
 ## Run it
 
@@ -43,16 +43,18 @@ The Cloudflare deployment uses **two Workers from this same repo**: the app orig
 | Root directory | `/` |
 | **Build command** | `node scripts/build-cdn.mjs` |
 | **Deploy command** | `npx wrangler deploy` |
-| Build variables | none |
+| **Custom domain** | `cdn.csp.egyptorigin.com` |
 
 Each build script writes the selected Worker config to the git-ignored root `wrangler.toml` before `npx wrangler deploy` runs: `build-app.mjs` selects `wrangler.app.toml`, and `build-cdn.mjs` selects `wrangler.cdn.toml`. Both use `ASSETS` static assets from `dist/app` / `dist/cdn`. Leave the Deploy command as the default `npx wrangler deploy` for both Workers.
 
-After both deploy, open **https://csp-bypass-lab.&lt;your-subdomain&gt;.workers.dev**. The app Worker automatically uses `https://csp-bypass-lab-cdn.&lt;your-subdomain&gt;.workers.dev` as the fake CDN origin.
+`wrangler.cdn.toml` attaches the fake CDN Worker to the custom domain **https://cdn.csp.egyptorigin.com** (via the `routes` entry with `custom_domain = true`). Make sure the `egyptorigin.com` zone is active in the same Cloudflare account so Workers can provision the DNS record and certificate. The app Worker automatically uses `https://cdn.csp.egyptorigin.com` as the fake CDN origin in production; local `wrangler dev` continues to use `http://localhost:8789`.
 
-If you use different Worker names, set runtime variables (in the Worker's Variables & Secrets settings) and redeploy:
+After both deploy, open the app Worker URL (for example **https://csp-bypass-lab.&lt;your-subdomain&gt;.workers.dev**) — its allowlists point at `https://cdn.csp.egyptorigin.com`.
 
-- App Worker: `CDN_ORIGIN = https://<your-cdn-worker>.workers.dev`
-- CDN Worker: `APP_ORIGIN = https://<your-app-worker>.workers.dev`
+If you use a different CDN hostname, set runtime variables (in the Worker's Variables & Secrets settings) and redeploy:
+
+- App Worker: `CDN_ORIGIN = https://<your-cdn-host>`
+- CDN Worker: `APP_ORIGIN = https://<your-app-host>` (optional; `/leak` normally derives the app origin from the challenge page's `Referer` header)
 
 ### Classic Cloudflare Pages projects (alternative)
 
@@ -76,39 +78,25 @@ Deployment notes:
 
 1. Open a challenge from the dashboard.
 2. Read the policy shown at the top (this is the real policy enforced on that page).
-3. Open **Show Inst**, read the explanation, then either click **Run this payload** or paste the payload into the target app's form yourself.
-4. Payloads call `win()` — a lab helper that beacons the server and pops an alert. The challenge flips to **SOLVED ✅** automatically (real-world equivalent: `alert(document.domain)`, cookie theft, etc.).
-5. Keep DevTools Console open while testing: blocked loads print the exact CSP directive that blocked them.
-6. Each challenge page sets `flag=401EG{...}` in `document.cookie` (scoped to `/ch/NN/` so flags do not collide). Run `document.cookie` in the Console, paste the flag into **Capture the flag**, and submit — a correct flag is verified by `/api/check` and marks the challenge solved.
-7. Challenge 13 is solved when your CSS leaks the full 4-digit PIN to the CDN — watch the **Leak log** at `/leaks`.
+3. **Show Inst** gives the vulnerability explanation and a hint while locked. Write the exploit payload yourself and submit it to the target app's form.
+4. When the exploit runs JavaScript on the challenge page, call `POST /api/claim` with JSON `{"c":"NN"}` (for the JS challenges). The claim endpoint validates that the request came from that challenge page, returns the flag, and sets `flag=401EG{...}` in `document.cookie`.
+5. JSONP challenges (`06`, `08`, `09`) return the flag to the JSONP callback that runs in the challenge page, and set `document.cookie`. Challenge `13` sets the flag cookie when the full 4-digit PIN reaches the leak log.
+6. Paste the flag into **Capture the flag** and submit it. `/api/check` verifies it and marks the challenge **SOLVED ✅**.
+7. Reload the challenge to unlock the full **Show Inst** explanation and reference payload. Keep DevTools Console open while testing: blocked loads print the exact CSP directive that blocked them.
 
 The dashboard also contains a condensed **“Read a CSP in 60 seconds”** workflow, a directive cheat sheet, and common traps.
 
-## Flags & humor
+## Flags
 
-Each challenge sets its own cookie on the challenge response:
+Flags use the `401EG{...}` format with a leetspeak joke for each challenge, scoped per challenge via `Path=/ch/NN/`. **The flag values are intentionally not listed here.**
 
-```http
-Set-Cookie: flag=401EG{...}; Path=/ch/NN/; SameSite=Lax
-```
+- Initial challenge pages do **not** set or expose a `flag` cookie.
+- JS challenges release the flag through `POST /api/claim` (JSON `{"c":"NN"}`, only accepted from the matching `/ch/NN/` page) and set `flag=401EG{...}; Path=/ch/NN/; SameSite=Lax`.
+- JSONP challenges include the flag in the callback response only when requested from their challenge page.
+- Challenge 13 sets the flag cookie when `/leak?d=4821` reaches the app's `/api/leak` endpoint.
+- The **Capture the flag** form submits to `/api/check?c=NN&flag=...`, which returns `{"correct": true|false}` and marks the challenge solved on a correct answer.
 
-It is intentionally readable from JavaScript (`document.cookie`) — the flag is a CTF-style capture, not a server secret. Enter it in the **Capture the flag** form; `/api/check?c=NN&flag=...` returns `{"correct": true|false}` and marks the challenge solved when correct. Flags use the format `401EG{...}` with a leetspeak joke about that challenge:
-
-| # | Challenge | Flag |
-|---|---|---|
-| 01 | Report-Only is not enforced | `401EG{r3p0r7_0nly_15_ju57_4_rum0r}` |
-| 02 | unsafe-inline | `401EG{1nl1n3_15_f1n3_wh47_c0uld_g0_wr0ng}` |
-| 03 | Meta CSP applied too late | `401EG{m37a_c5p_4lw4y5_4rr1v35_l47e}` |
-| 04 | unsafe-eval | `401EG{3v4l_15_ju57_c0d3_w17h_7ru57_155u35}` |
-| 05 | data: URI scripts | `401EG{d474_ur1_1_h4rdly_kn3w_ur1}` |
-| 06 | JSONP on an allowlisted CDN | `401EG{7ru57_7h3_cdn_17_w1ll_c4ll_y0u_b4ck}` |
-| 07 | AngularJS CSTI from the allowlisted CDN | `401EG{4ngul4r_1_6_9_5_15_4_54ndb0x_w17h0u7_7h3_54nd}` |
-| 08 | Path allowlist + open redirect | `401EG{p47h5_4r3_5ugg3571v3_4f73r_4_r3d1r3c7}` |
-| 09 | 'self' + same-origin JSONP | `401EG{5elf_15_j50np_w17h_b3n3f175}` |
-| 10 | base-uri missing: hijack a nonce'd relative script | `401EG{7h3_n0nc3_15_v4l1d_7h3_l0c4710n_15_n07}` |
-| 11 | Hardcoded / reused nonce | `401EG{4_n0nc3_7h47_n3v3r_ch4ng35_15_ju57_4_p455w0rd}` |
-| 12 | strict-dynamic gadget | `401EG{7ru57_m3_7ru57_y0u_7ru57_7h3_g4dg37}` |
-| 13 | Blind CSS exfiltration | `401EG{y0ur_p1n_15_5p34k1ng_1n_53l3c70r5}` |
+> If this repository is public, note that the flag values still exist in the server source (`lab.py`, `cloudflare/app-worker.mjs`, `cloudflare/cdn-worker.mjs`). Use a private repo or move the flags into server-side environment/secrets if players must not be able to read them from GitHub.
 
 ## Challenges
 
@@ -136,7 +124,7 @@ csp-lab/
 ├── angular.min.js          # vendored AngularJS v1.6.9 (MIT) served by the fake CDN
 ├── static/
 │   ├── lab.css             # lab UI styling
-│   └── lab.js              # win() helper, flag form/checker, status polling, dashboard badges
+│   └── lab.js              # flag form/checker, status polling, dashboard badges
 ├── cloudflare/
 │   ├── app-worker.mjs      # Worker source for the app origin
 │   └── cdn-worker.mjs      # Worker source for the fake CDN origin
@@ -154,6 +142,7 @@ csp-lab/
 
 - `/leaks` — fake CDN request log used by Challenge 13
 - `/api/status` — JSON of solved challenges
+- `/api/claim` — `POST` JSON `{"c":"NN"}` from `/ch/NN/`; returns the hidden flag and sets the challenge cookie
 - `/api/check?c=NN&flag=...` — verify a challenge flag (`{"correct": true|false}`); correct answers mark the challenge solved
 - `/api/reset` — clear progress and leak log
-- `http://localhost:8001/` — fake CDN index (lists hosted endpoints: `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, `/leak`)
+- `http://localhost:8001/` — fake CDN index (in production: `https://cdn.csp.egyptorigin.com`) listing hosted endpoints: `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, `/leak`
