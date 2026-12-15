@@ -8,6 +8,18 @@
     cid = new URL(me ? me.src : '', location.href).searchParams.get('c');
   } catch (e) {}
 
+  // Fetch this session's proof canary for the current challenge. Exploit payloads
+  // read it from document.documentElement.dataset.labCanary and send it to /api/prove;
+  // the flag itself is never sent to the client except in the prove response.
+  if (cid) {
+    fetch(location.origin + '/api/canary?c=' + encodeURIComponent(cid), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.t) document.documentElement.dataset.labCanary = d.t;
+      })
+      .catch(function () {});
+  }
+
   function paintChallenge(solved) {
     var pill = document.getElementById('solved-pill');
     if (pill) {
@@ -40,7 +52,7 @@
       ev.preventDefault();
       var value = input ? input.value.trim() : '';
       if (!value) {
-        setResult('Type the flag from document.cookie first.', 'err');
+        setResult('Type the flag your payload captures first.', 'err');
         if (input) input.focus();
         return;
       }
@@ -56,7 +68,7 @@
             paintChallenge(true);
             setTimeout(function () { location.reload(); }, 900);
           } else {
-            setResult('❌ Wrong flag. Check document.cookie on this page and mind the leetspeak.', 'err');
+            setResult('❌ Wrong flag. Capture it with a working payload on this page and mind the leetspeak.', 'err');
           }
         })
         .catch(function () {

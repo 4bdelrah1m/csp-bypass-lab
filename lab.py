@@ -37,8 +37,10 @@ TRUSTED_SP = f"http://localhost:{MAIN_PORT}/trusted/ http://127.0.0.1:{MAIN_PORT
 STATIC_NONCE = "hardcoded-nonce-2026"
 PIN = "4821"
 
-# One humorous leetspeak flag per challenge. Stored client-side in document.cookie
-# (Path=/ch/NN/ avoids collisions between challenges) and verified by /api/check.
+# One humorous leetspeak flag per challenge. Flags live ONLY on the server: they are
+# never sent on page load and never stored in a cookie. A JS exploit must prove in-page
+# execution to /api/prove with a per-session canary (see CANARIES) before the server
+# releases the flag to that payload. Correct flags are verified by /api/check.
 FLAGS = {
     "01": "401EG{r3p0r7_0nly_15_ju57_4_rum0r}",
     "02": "401EG{1nl1n3_15_f1n3_wh47_c0uld_g0_wr0ng}",
@@ -61,6 +63,9 @@ JSONP_CALLBACK_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$.]*$")
 LOCK = threading.Lock()
 SOLVED = {}   # challenge id -> timestamp
 LEAKS = []    # list of {"time": float, "query": str, "d": str|None}
+CANARIES = {}  # (sid, cid) -> canary token issued to that browser session for that challenge
+PROVEN = set()  # (sid, cid) sessions that proved exploit execution server-side
+PROVE_CIDS = {cid for cid in FLAGS if cid not in ("06", "08", "09", "13")}
 
 CHALLENGES = [
     {
@@ -139,6 +144,29 @@ def reset_state():
     with LOCK:
         SOLVED.clear()
         LEAKS.clear()
+        CANARIES.clear()
+        PROVEN.clear()
+
+
+def cookie_value(cookie_header, name):
+    for part in (cookie_header or "").split(";"):
+        part = part.strip()
+        if part.startswith(name + "="):
+            return part[len(name) + 1:]
+    return ""
+
+
+def sid_from_cookie(cookie_header):
+    sid = cookie_value(cookie_header, "lab_sid")
+    return sid if re.fullmatch(r"[0-9a-f]{32}", sid or "") else ""
+
+
+def canary_for(sid, cid):
+    key = (sid, cid)
+    with LOCK:
+        if key not in CANARIES:
+            CANARIES[key] = secrets.token_hex(16)
+        return CANARIES[key]
 
 
 # --------------------------------------------------------------------------- html helpers
@@ -198,10 +226,15 @@ def q_link(cid, param, value, prefix=""):
     return f"{prefix}/ch/{cid}/?{param}={urllib.parse.quote(str(value), safe='')}"
 
 
-def claim_js(cid):
+def prove_js(cid):
+    # Wait for lab.js to fetch this session's canary, then prove in-page execution.
     return (
-        "fetch('/api/claim',{method:'POST',headers:{'Content-Type':'application/json'},"
-        "body:JSON.stringify({c:'" + str(cid) + "'})}).then(r=>r.json()).then(d=>alert(d.flag))"
+        "(async()=>{for(let i=0;i<50;i++){const t=document.documentElement.dataset.labCanary;"
+        "if(t)break;await new Promise(r=>setTimeout(r,100))}"
+        "const t=document.documentElement.dataset.labCanary;"
+        "const r=await fetch('/api/prove',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({c:'" + str(cid) + "',t})});"
+        "const d=await r.json();alert(d.flag||'prove failed')})()"
     )
 
 
@@ -210,21 +243,24 @@ def locked_inst_hint(cid):
         body = (
             "This challenge blocks inline scripts, but its JSONP endpoint runs attacker-chosen "
             "callback code in this page. Load the allowed JSONP endpoint from this challenge with "
-            "a callback such as <code>alert</code> — the endpoint hands the flag to that callback (and "
-            "sets <code>document.cookie</code>) only for requests coming from this challenge page."
+            "a callback such as <code>alert</code> — the endpoint hands the flag to that callback "
+            "only for requests coming from this challenge page (no flag cookie is ever set)."
         )
     elif cid == "13":
         body = (
-            "No JavaScript is needed. Leak the secret PIN one digit at a time with CSS attribute "
-            "selectors and CDN requests. When the full 4-digit PIN reaches the leak log, the flag "
-            "is set in <code>document.cookie</code>."
+            "No JavaScript needed. Leak the secret PIN one digit at a time with CSS attribute "
+            "selectors and CDN requests. When the full 4-digit PIN reaches the leak log, your "
+            "session is marked as proven server-side and the flag is revealed on the "
+            "<a href=\"/leaks\">leak log</a>."
         )
     else:
         body = (
-            "To capture the flag, get JavaScript execution in this challenge and call the lab claim "
-            "API with this challenge id. It returns the flag and sets the challenge-scoped "
-            "<code>flag</code> cookie:"
-            + code_block(claim_js(cid))
+            "To capture the flag, get JavaScript execution in this challenge and prove it to "
+            "<code>/api/prove</code> with this session's canary "
+            "(<code>document.documentElement.dataset.labCanary</code>, fetched by the lab UI on "
+            "page load). A correct proof releases the flag to your payload — there is no flag "
+            "cookie to copy:"
+            + code_block(prove_js(cid))
         )
     return '<div class="locked-note"><strong>🔒 Solution locked.</strong> Submit the correct flag to unlock the full ' \
            'step-by-step payload.</div><p class="hint">' + body + '</p>'
@@ -233,23 +269,23 @@ def locked_inst_hint(cid):
 def flag_card_hint(cid):
     if cid == "13":
         return (
-            "Leak the full 4-digit PIN to the CDN <code>/leak</code> endpoint. The full leak sets "
-            "this challenge's flag in <code>document.cookie</code> (and reveals it on the "
-            "<a href=\"/leaks\">leak log</a> if your browser blocks the cross-origin cookie). "
-            "Run <code>document.cookie</code> in the Console or check the leak log, then paste the flag "
-            "below to verify it and mark the challenge solved."
+            "Leak the full 4-digit PIN to the CDN <code>/leak</code> endpoint. The full leak marks "
+            "your session proven server-side and reveals the flag on the "
+            "<a href=\"/leaks\">leak log</a> — open it in this browser, read the flag there, then "
+            "paste it below to verify it and mark the challenge solved. No flag cookie is ever set."
         )
     if cid in ("06", "08", "09"):
         return (
-            "Once your JSONP payload executes, the callback displays the flag and sets "
-            "<code>document.cookie</code>. Run <code>document.cookie</code> in the Console if needed, "
-            "then paste the flag below to verify it and mark the challenge solved."
+            "Once your JSONP payload executes on this page, the callback is handed the flag "
+            "directly (no flag cookie is ever set). Read it from the alert/output, then paste it "
+            "below to verify it and mark the challenge solved."
         )
     return (
-        "The flag is not sent on page load. Once your exploit runs JavaScript in this page, have it "
-        "call <code>/api/claim</code> (<code>POST</code> JSON <code>&#123;\"c\":\"" + esc(cid) + "\"&#125;</code>) — "
-        "the response contains the flag and sets <code>document.cookie</code>. Run <code>document.cookie</code> "
-        "in the Console, then paste the flag below to verify it and mark the challenge solved."
+        "The flag lives only on the server — there is nothing to copy from cookies or page source. "
+        "Once your exploit runs JavaScript in this page, have it call <code>/api/prove</code> "
+        "(<code>POST</code> JSON <code>&#123;\"c\":\"" + esc(cid) + "\",\"t\":canary&#125;</code>) with this "
+        "session's canary (<code>document.documentElement.dataset.labCanary</code>). A correct proof "
+        "releases the flag to your payload; then paste it below to verify and mark solved."
     )
 
 
@@ -360,20 +396,20 @@ def header_policy(policy):
 def build_01(params, host):
     q = one(params, "q")
     policy = "default-src 'self'; script-src 'none'; img-src 'self'; connect-src 'self'"
-    payload = f"<script>{claim_js('01')}</script>"
+    payload = f"<script>{prove_js('01')}</script>"
     inst_html = inst(
         why="The policy is sent as <code>Content-Security-Policy-<b>Report-Only</b></code>. Browsers only "
             "<i>report</i> violations to the console/report-uri — they <b>never block anything</b>. Teams enable "
             "Report-Only while testing a policy and sometimes ship it to production by mistake.",
         steps=[
             "Look at the policy line: the header name ends with <code>-Report-Only</code>.",
-            "Fire any ordinary inline XSS payload that claims the flag with <code>/api/claim</code>. It executes "
+            "Fire any ordinary inline XSS payload that claims the flag with <code>/api/prove</code>. It executes "
             "normally, even though the console shows a CSP violation report.",
         ],
         payload=payload,
         try_url=q_link("01", "q", payload),
         note="Open DevTools → Console after clicking: you will see a violation <i>report</i> for the inline script, "
-             "but the flag alert already fired and <code>document.cookie</code> now holds the flag. Report-Only is "
+             "but the flag alert already fired. Report-Only is "
              "telemetry, not enforcement.",
     )
     target = echo_target(q, cid="01")
@@ -389,13 +425,13 @@ def build_01(params, host):
 def build_02(params, host):
     q = one(params, "q")
     policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'"
-    payload = f"<script>{claim_js('02')}</script>"
+    payload = f"<script>{prove_js('02')}</script>"
     inst_html = inst(
         why="<code>script-src</code> contains <code>'unsafe-inline'</code> and there is <b>no nonce, hash or "
             "<code>'strict-dynamic'</code></b> in the policy. Inline scripts and inline event handlers are allowed.",
         steps=[
             "Confirm the policy says <code>'unsafe-inline'</code> and has no nonce/hash/strict-dynamic.",
-            "Inject a plain inline script that calls <code>/api/claim</code> (or an inline event handler such as "
+            "Inject a plain inline script that calls <code>/api/prove</code> (or an inline event handler such as "
             "<code>&lt;img src=x onerror=\"…\"&gt;</code>).",
         ],
         payload=payload,
@@ -417,7 +453,7 @@ def build_02(params, host):
 def build_03(params, host):
     name = one(params, "name")
     policy = "default-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'"
-    payload = f'"><script>{claim_js("03")}</script>'
+    payload = f'"><script>{prove_js("03")}</script>'
     inst_html = inst(
         why="A CSP delivered in <code>&lt;meta http-equiv=\"Content-Security-Policy\"&gt;</code> only applies to "
             "content the browser parses <b>after</b> that meta tag. This app prints your name into "
@@ -463,7 +499,7 @@ def build_03(params, host):
 def build_04(params, host):
     code = one(params, "code")
     policy = "default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self'; connect-src 'self'"
-    payload = claim_js("04") + ";"
+    payload = prove_js("04") + ";"
     inst_html = inst(
         why="Inline <code>&lt;script&gt;</code> tags are blocked (no <code>'unsafe-inline'</code>), but "
             "<code>script-src</code> allows <code>'unsafe-eval'</code>. This app has a debug calculator that passes the "
@@ -500,7 +536,7 @@ def build_04(params, host):
 def build_05(params, host):
     q = one(params, "q")
     policy = "default-src 'self'; script-src 'self' data:; img-src 'self'; connect-src 'self'"
-    payload = f'<script src="data:text/javascript,{claim_js("05")}"></script>'
+    payload = f'<script src="data:text/javascript,{prove_js("05")}"></script>'
     inst_html = inst(
         why="<code>script-src</code> includes the scheme <code>data:</code>. That means a script element may load its "
             "entire code from a <code>data:</code> URL, which is attacker-controlled.",
@@ -562,7 +598,7 @@ def build_07(params, host):
     q = one(params, "q")
     policy = f"script-src 'self' {CDN_SP} 'unsafe-eval'; img-src 'self'; connect-src 'self'"
     payload = f"""<script src="{CDN}/angular.min.js"></script>
-<div ng-app>{{{{constructor.constructor("{claim_js('07')}")()}}}}</div>"""
+<div ng-app>{{{{constructor.constructor("{prove_js('07')}")()}}}}</div>"""
     inst_html = inst(
         why="The allowlist trusts the CDN at <code>localhost:8001</code>, and that CDN hosts <b>AngularJS 1.6.9</b> "
             "(<code>/angular.min.js</code>). Any HTML you inject is compiled by Angular if it lands in an "
@@ -576,7 +612,7 @@ def build_07(params, host):
             "expression. Both are part of the initial HTML parse, so Angular bootstraps on DOMContentLoaded.",
             "The expression <code>{{constructor.constructor(\"…\")()}}</code> evaluates in the Angular scope: "
             "<code>constructor</code> resolves to Object, its <code>constructor</code> is Function, and calling it with "
-            "a string executes that JavaScript — here the string calls <code>/api/claim</code>.",
+            "a string executes that JavaScript — here the string calls <code>/api/prove</code>.",
         ],
         payload=payload,
         try_url=q_link("07", "q", payload),
@@ -715,7 +751,7 @@ def build_10(params, host):
 def build_11(params, host):
     q = one(params, "q")
     policy = f"script-src 'nonce-{STATIC_NONCE}' 'strict-dynamic'; img-src 'self'; connect-src 'self'"
-    payload = f'<script nonce="{STATIC_NONCE}">{claim_js("11")}</script>'
+    payload = f'<script nonce="{STATIC_NONCE}">{prove_js("11")}</script>'
     inst_html = inst(
         why="The policy looks strong: nonce + <code>'strict-dynamic'</code>. But the nonce value is "
             "<b>hardcoded and identical on every response</b> (check with the command below). A nonce only prevents "
@@ -827,7 +863,7 @@ def build_13(params, host):
             "Read the leaked <code>d</code> value — that is the first digit. Use the generator snippet below with that "
             "prefix to build the next round (rules for <code>40</code>…<code>49</code>), submit it, and see which one hits.",
             "Repeat for each digit. When your prefix reaches all 4 digits and leaks the full PIN, the flag is "
-            "written to <code>document.cookie</code> — run it in the Console and submit the flag to mark the challenge solved.",
+            "revealed on the <a href=\"/leaks\">leak log</a> for your session — read it there and submit the flag to mark the challenge solved.",
         ],
         payload=round1,
         payload_label="Round 1 payload (guesses the first digit 0–9)",
@@ -932,12 +968,13 @@ def build_dashboard():
     <ul class="kbd-list">
       <li>Open a challenge, then either type/paste a payload into the target app's form or click the
       <b>Run this payload</b> button inside <b>Show Inst</b>.</li>
-      <li>Exploit payloads run in the challenge page: JS payloads call the lab claim API to receive the
-      hidden flag and set the challenge-scoped <code>flag</code> cookie. In a real target you would use
-      <code>alert(document.domain)</code>, cookie theft, etc.</li>
-      <li>On success the flag is shown in an alert and/or stored in <code>document.cookie</code>. Run
-      <code>document.cookie</code> in the Console, paste the flag into <b>Capture the flag</b>, and submit it to
-      mark the challenge <b>SOLVED ✅</b>. <b>Show Inst</b> stays locked until the flag is submitted. Use
+      <li>Flags live only on the server — never in page source, never in a cookie. JS exploit payloads must
+      prove in-page execution to <code>/api/prove</code> with the session canary the lab UI fetches on page load
+      (<code>document.documentElement.dataset.labCanary</code>); only then does the server release the flag to
+      your payload. JSONP challenges hand the flag to the callback that runs on the challenge page. In a real
+      target you would use <code>alert(document.domain)</code>, cookie theft, etc.</li>
+      <li>On success your payload alerts the flag. Paste it into <b>Capture the flag</b> to mark the challenge
+      <b>SOLVED ✅</b>. <b>Show Inst</b> stays locked until the flag is submitted. Use
       <a href="/api/reset">Reset progress</a> to start over.</li>
       <li>Challenge 13 is blind CSS exfiltration: leaking the full 4-digit secret PIN to the CDN sets the flag
       cookie. Sneak a look at the <a href="/leaks">leak log</a> while you iterate, then submit the flag.</li>
@@ -1019,7 +1056,7 @@ def build_dashboard():
 </html>"""
 
 
-def build_leaks_page():
+def build_leaks_page(sid=""):
     with LOCK:
         entries = list(reversed(LEAKS))
     rows = []
@@ -1035,7 +1072,7 @@ def build_leaks_page():
     else:
         rows_html = "\n".join(rows)
     flag_note = ""
-    if any(e.get("d") == PIN for e in entries):
+    if sid and (sid, "13") in PROVEN and any(e.get("d") == PIN for e in entries):
         flag_note = ('<div class="note">🏁 Full PIN leaked! Challenge 13 flag: <code>' + esc(FLAGS["13"]) +
                      '</code> — paste it into the <b>Capture the flag</b> card on Challenge 13 to mark it solved.</div>')
     return f"""<!doctype html>
@@ -1103,28 +1140,34 @@ CH12_WIDGET_JS = r"""(function () {
 def evil_js(cid):
     cid = re.sub(r"\D", "", str(cid))[:2] or "00"
     return (
-        "(function () {\n"
+        "(async function () {\n"
         "  var id = " + json.dumps(cid) + ";\n"
-        "  fetch(location.origin + '/api/claim', {\n"
-        "    method: 'POST',\n"
-        "    headers: { 'Content-Type': 'application/json' },\n"
-        "    body: JSON.stringify({ c: id })\n"
-        "  }).then(function (r) { return r.json(); }).then(function (d) {\n"
+        "  var t = '';\n"
+        "  for (var i = 0; i < 50; i++) {\n"
+        "    t = document.documentElement.dataset.labCanary || '';\n"
+        "    if (t) break;\n"
+        "    await new Promise(function (r) { setTimeout(r, 100); });\n"
+        "  }\n"
+        "  try {\n"
+        "    var r = await fetch(location.origin + '/api/prove', {\n"
+        "      method: 'POST',\n"
+        "      headers: { 'Content-Type': 'application/json' },\n"
+        "      body: JSON.stringify({ c: id, t: t })\n"
+        "    });\n"
+        "    var d = await r.json();\n"
         "    if (d && d.flag) alert('CSP BYPASSED \u2705 \u2014 flag: ' + d.flag);\n"
-        "    else alert('CSP BYPASSED \u2705 \u2014 external script executed, but claim failed');\n"
-        "  }).catch(function () {\n"
+        "    else alert('CSP BYPASSED \u2705 \u2014 external script executed, but proof failed');\n"
+        "  } catch (e) {\n"
         "    alert('CSP BYPASSED \u2705 \u2014 external script executed (id ' + id + ')');\n"
-        "  });\n"
+        "  }\n"
         "})();\n"
     )
 
 
 def jsonp_js_response(cb, payload, flag=None, cid=None):
-    prefix = ""
-    if flag and cid:
-        cookie = f"flag={flag}; Path=/ch/{cid}/; SameSite=Lax"
-        prefix = "document.cookie=" + json.dumps(cookie) + ";"
-    return prefix + cb + "(" + json.dumps(payload) + ");\n"
+    # No cookie is ever set: the flag reaches the player only as the JSONP callback
+    # argument when the payload script executes on the challenge page.
+    return cb + "(" + json.dumps(payload) + ");\n"
 
 
 # --------------------------------------------------------------------------- HTTP handlers
@@ -1215,27 +1258,47 @@ class BaseLabHandler(BaseHTTPRequestHandler):
             return None
         return data if isinstance(data, dict) else None
 
-    def handle_claim(self):
+    def request_sid(self):
+        return sid_from_cookie(self.headers.get("Cookie", ""))
+
+    def handle_prove(self):
         content_type = (self.headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
         body = self.read_json_body()
         cid = str(body.get("c", "")) if body else ""
+        sid = self.request_sid()
+        token = str(body.get("t", "")) if body else ""
+        with LOCK:
+            expected = CANARIES.get((sid, cid), "")
         valid = (
             content_type == "application/json"
-            and cid in FLAGS
+            and cid in PROVE_CIDS
+            and sid
+            and token
+            and token == expected
             and self.referer_path() == f"/ch/{cid}/"
         )
         if not valid:
-            self._send(403, json.dumps({"error": "claim must be a POST from the matching challenge page"}),
+            self._send(403, json.dumps({"error": "prove requires a POST with this session's canary from the matching challenge page"}),
                        content_type="application/json; charset=utf-8")
             return
-        flag = FLAGS[cid]
-        headers = {"Set-Cookie": f"flag={flag}; Path=/ch/{cid}/; SameSite=Lax"}
-        self._send(200, json.dumps({"flag": flag}), headers=headers,
+        with LOCK:
+            PROVEN.add((sid, cid))
+        self._send(200, json.dumps({"flag": FLAGS[cid]}),
+                   content_type="application/json; charset=utf-8")
+
+    def handle_canary(self, params):
+        cid = one(params, "c")
+        sid = self.request_sid()
+        if not sid or cid not in FLAGS or self.referer_path() != f"/ch/{cid}/":
+            self._send(403, json.dumps({"error": "canary requires the matching challenge page"}),
+                       content_type="application/json; charset=utf-8")
+            return
+        self._send(200, json.dumps({"t": canary_for(sid, cid)}),
                    content_type="application/json; charset=utf-8")
 
     def route_post(self, path, params):
-        if path == "/api/claim":
-            self.handle_claim()
+        if path == "/api/prove":
+            self.handle_prove()
         else:
             self._send(405, "Method Not Allowed", headers={"Allow": "GET, HEAD"})
 
@@ -1266,14 +1329,19 @@ class BaseLabHandler(BaseHTTPRequestHandler):
                 mark_solved(cid)
             self._send(200, json.dumps({"correct": correct}), content_type="application/json; charset=utf-8")
             return
+        if path == "/api/canary":
+            self.handle_canary(params)
+            return
         if path == "/api/leak":
             d = one(params, "d")
             with LOCK:
                 LEAKS.append({"time": time.time(), "query": raw_query, "d": d})
-            headers = {}
             if d == PIN:
-                headers["Set-Cookie"] = f"flag={FLAGS['13']}; Path=/ch/13/; SameSite=Lax"
-            self._send(200, GIF, headers=headers, content_type="image/gif")
+                sid = self.request_sid()
+                if sid:
+                    with LOCK:
+                        PROVEN.add((sid, "13"))
+            self._send(200, GIF, content_type="image/gif")
             return
         if path == "/api/reset":
             reset_state()
@@ -1292,7 +1360,7 @@ class BaseLabHandler(BaseHTTPRequestHandler):
                 jsonp_cid = "09"
             else:
                 jsonp_cid = None
-            if jsonp_cid:
+            if jsonp_cid and self.request_sid():
                 flag = FLAGS[jsonp_cid]
                 body = jsonp_js_response(cb, flag, flag=flag, cid=jsonp_cid)
             else:
@@ -1302,7 +1370,7 @@ class BaseLabHandler(BaseHTTPRequestHandler):
             self._send(200, body, content_type="application/javascript; charset=utf-8")
             return
         if path == "/leaks":
-            self._send(200, build_leaks_page())
+            self._send(200, build_leaks_page(self.request_sid()))
             return
 
         # deliberately vulnerable open redirect used by Challenge 08
@@ -1337,6 +1405,9 @@ class BaseLabHandler(BaseHTTPRequestHandler):
             headers, body = BUILDERS[cid](params, host)
             out_headers = dict(headers)
             out_headers["Referrer-Policy"] = "unsafe-url"
+            if not self.request_sid():
+                # Session-only id (never the flag): binds canary/proof to this browser.
+                out_headers["Set-Cookie"] = f"lab_sid={secrets.token_hex(16)}; Path=/; HttpOnly; SameSite=Lax"
             self._send(200, body, headers=out_headers)
             return
 
@@ -1383,7 +1454,7 @@ class CdnHandler(BaseLabHandler):
                 self._send(400, "/* callback must be a simple JS identifier */",
                            content_type="application/javascript; charset=utf-8")
                 return
-            if self.referer_path() == "/ch/06/":
+            if self.referer_path() == "/ch/06/" and self.request_sid():
                 flag = FLAGS["06"]
                 body = jsonp_js_response(cb, flag, flag=flag, cid="06")
             else:
@@ -1404,7 +1475,7 @@ class CdnHandler(BaseLabHandler):
             return
         if path == "/leak":
             # Cross-origin CSS background-image request lands here. Redirect it to the app
-            # origin's /api/leak so the state/log and flag cookie live with the app.
+            # origin's /api/leak so the state/log and proven-session flag reveal live with the app.
             self._redirect(APP_LOCAL + "/api/leak" + (("?" + raw_query) if raw_query else ""))
             return
         self._not_found()

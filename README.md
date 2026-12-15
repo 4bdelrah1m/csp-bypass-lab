@@ -1,6 +1,6 @@
 # CSP Bypass Lab
 
-A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the walkthrough and exploit payload. **Show Inst starts locked** so you have to build the exploit yourself: capture the flag with the challenge payload, submit it, and the full walkthrough unlocks. Flags are not present in the page source or in `document.cookie` on initial load — they are released server-side only after the exploit runs.
+A local, self-contained lab with **13 hands-on CSP challenges**. Each challenge shows the exact CSP it enforces, a vulnerable mini-app, and a **Show Inst** panel with the walkthrough and exploit payload. **Show Inst starts locked** so you have to build the exploit yourself: capture the flag with the challenge payload, submit it, and the full walkthrough unlocks. Flags are never present in page source or cookies — they live on the server and are released only after your exploit payload proves in-page execution.
 
 ## Run it
 
@@ -79,8 +79,8 @@ Deployment notes:
 1. Open a challenge from the dashboard.
 2. Read the policy shown at the top (this is the real policy enforced on that page).
 3. **Show Inst** gives the vulnerability explanation and a hint while locked. Write the exploit payload yourself and submit it to the target app's form.
-4. When the exploit runs JavaScript on the challenge page, call `POST /api/claim` with JSON `{"c":"NN"}` (for the JS challenges). The claim endpoint validates that the request came from that challenge page, returns the flag, and sets `flag=401EG{...}` in `document.cookie`.
-5. JSONP challenges (`06`, `08`, `09`) return the flag to the JSONP callback that runs in the challenge page, and set `document.cookie`. Challenge `13` sets the flag cookie when the full 4-digit PIN reaches the leak log.
+4. When the exploit runs JavaScript on the challenge page, call `POST /api/prove` with JSON `{"c":"NN","t":"<canary>"}` (for the JS challenges). On page load the lab UI fetches this session's canary from `GET /api/canary?c=NN` and stores it in `document.documentElement.dataset.labCanary`. `/api/prove` validates the canary, this browser's session cookie, and that the request came from the matching `/ch/NN/` page — only then does the server release the flag to your payload. **No flag is ever stored in a cookie or sent on page load**, so there is nothing to copy from `document.cookie` or the cookie jar.
+5. JSONP challenges (`06`, `08`, `09`) hand the flag to the JSONP callback that runs in the challenge page (no cookie is set). Challenge `13` marks your session proven server-side when the full 4-digit PIN reaches the leak log, and reveals the flag on `/leaks` for that session.
 6. Paste the flag into **Capture the flag** and submit it. `/api/check` verifies it and marks the challenge **SOLVED ✅**.
 7. Reload the challenge to unlock the full **Show Inst** explanation and reference payload. Keep DevTools Console open while testing: blocked loads print the exact CSP directive that blocked them.
 
@@ -88,12 +88,12 @@ The dashboard also contains a condensed **“Read a CSP in 60 seconds”** workf
 
 ## Flags
 
-Flags use the `401EG{...}` format with a leetspeak joke for each challenge, scoped per challenge via `Path=/ch/NN/`. **The flag values are intentionally not listed here.**
+Flags use the `401EG{...}` format with a leetspeak joke for each challenge. **The flag values are intentionally not listed here, and no flag is ever stored client-side:**
 
-- Initial challenge pages do **not** set or expose a `flag` cookie.
-- JS challenges release the flag through `POST /api/claim` (JSON `{"c":"NN"}`, only accepted from the matching `/ch/NN/` page) and set `flag=401EG{...}; Path=/ch/NN/; SameSite=Lax`.
-- JSONP challenges include the flag in the callback response only when requested from their challenge page.
-- Challenge 13 sets the flag cookie when `/leak?d=4821` reaches the app's `/api/leak` endpoint.
+- Flags live only on the server. Challenge pages set only an `HttpOnly` random session id (`lab_sid`, not a flag) used to bind proof canaries to your browser. There is no `flag` cookie to read or copy at any point.
+- JS challenges release the flag only through `POST /api/prove` (JSON `{"c":"NN","t":"<canary>"}`), which requires an in-page `POST` from the matching `/ch/NN/` page carrying that session's canary (issued by `GET /api/canary?c=NN`, stored by the lab UI in `document.documentElement.dataset.labCanary`). Without a working exploit payload running on the page, the proof cannot be produced.
+- JSONP challenges hand the flag to the callback only when the script request comes from their challenge page with a valid session.
+- Challenge 13 reveals its flag on `/leaks` only to the session that leaked the full PIN (`/leak?d=4821` reaching the app's `/api/leak`).
 - The **Capture the flag** form submits to `/api/check?c=NN&flag=...`, which returns `{"correct": true|false}` and marks the challenge solved on a correct answer.
 
 > If this repository is public, note that the flag values still exist in the server source (`lab.py`, `cloudflare/app-worker.mjs`, `cloudflare/cdn-worker.mjs`). Use a private repo or move the flags into server-side environment/secrets if players must not be able to read them from GitHub.
@@ -142,7 +142,8 @@ csp-lab/
 
 - `/leaks` — fake CDN request log used by Challenge 13
 - `/api/status` — JSON of solved challenges
-- `/api/claim` — `POST` JSON `{"c":"NN"}` from `/ch/NN/`; returns the hidden flag and sets the challenge cookie
+- `/api/canary?c=NN` — issue this session's proof canary for a challenge (matching page + session cookie required)
+- `/api/prove` — `POST` JSON `{"c":"NN","t":"<canary>"}` from `/ch/NN/`; releases the hidden flag to a proven in-page exploit (no flag cookie is set)
 - `/api/check?c=NN&flag=...` — verify a challenge flag (`{"correct": true|false}`); correct answers mark the challenge solved
 - `/api/reset` — clear progress and leak log
 - `http://localhost:8001/` — fake CDN index (in production: `https://cdn.csp.egyptorigin.com`) listing hosted endpoints: `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, `/leak`

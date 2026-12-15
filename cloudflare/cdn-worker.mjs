@@ -55,12 +55,14 @@ function refererPath(request) {
 }
 
 function jsonpJsResponse(cb, payload, flag, cid) {
-  let prefix = '';
-  if (flag && cid) {
-    const cookie = 'flag=' + flag + '; Path=/ch/' + cid + '/; SameSite=Lax';
-    prefix = 'document.cookie=' + JSON.stringify(cookie) + ';';
-  }
-  return prefix + cb + '(' + JSON.stringify(payload) + ');\n';
+  // No cookie is ever set: the flag reaches the player only as the JSONP callback
+  // argument when the payload script executes on the challenge page.
+  return cb + '(' + JSON.stringify(payload) + ');\n';
+}
+
+function hasSidCookie(request) {
+  const cookie = String(request.headers.get('Cookie') || '');
+  return /(^|;\s*)lab_sid=[0-9a-f]{32}(;|$)/.test(cookie);
 }
 
 function notFound() {
@@ -75,18 +77,26 @@ function notFound() {
 function evilJs(cid) {
   cid = String(cid == null ? '' : cid).replace(/\D/g, '').slice(0, 2) || '00';
   return (
-    '(function () {\n' +
+    '(async function () {\n' +
     '  var id = ' + JSON.stringify(cid) + ';\n' +
-    "  fetch(location.origin + '/api/claim', {\n" +
-    "    method: 'POST',\n" +
-    "    headers: { 'Content-Type': 'application/json' },\n" +
-    '    body: JSON.stringify({ c: id })\n' +
-    '  }).then(function (r) { return r.json(); }).then(function (d) {\n' +
+    "  var t = '';\n" +
+    '  for (var i = 0; i < 50; i++) {\n' +
+    "    t = document.documentElement.dataset.labCanary || '';\n" +
+    '    if (t) break;\n' +
+    '    await new Promise(function (r) { setTimeout(r, 100); });\n' +
+    '  }\n' +
+    '  try {\n' +
+    "    var r = await fetch(location.origin + '/api/prove', {\n" +
+    "      method: 'POST',\n" +
+    "      headers: { 'Content-Type': 'application/json' },\n" +
+    '      body: JSON.stringify({ c: id, t: t })\n' +
+    '    });\n' +
+    '    var d = await r.json();\n' +
     "    if (d && d.flag) alert('CSP BYPASSED \u2705 \u2014 flag: ' + d.flag);\n" +
-    "    else alert('CSP BYPASSED \u2705 \u2014 external script executed, but claim failed');\n" +
-    '  }).catch(function () {\n' +
+    "    else alert('CSP BYPASSED \u2705 \u2014 external script executed, but proof failed');\n" +
+    '  } catch (e) {\n' +
     "    alert('CSP BYPASSED \u2705 \u2014 external script executed (id ' + id + ')');\n" +
-    '  });\n' +
+    '  }\n' +
     '})();\n'
   );
 }
@@ -168,7 +178,7 @@ async function route(request, env, url) {
     if (!JSONP_CALLBACK_RE.test(cb)) {
       return jsResponse('/* callback must be a simple JS identifier */', 400);
     }
-    if (refererPath(request) === '/ch/06/') {
+    if (refererPath(request) === '/ch/06/' && hasSidCookie(request)) {
       return jsResponse(jsonpJsResponse(cb, FLAG_06, FLAG_06, '06'));
     }
     const payload = {

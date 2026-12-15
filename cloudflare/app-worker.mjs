@@ -36,8 +36,13 @@ const CHALLENGES = [
     summary: 'No JavaScript needed. Inject CSS that asks yes/no questions about a secret attribute and leaks it via CDN requests.' },
 ];
 
-// One humorous leetspeak flag per challenge. Stored client-side in document.cookie
-// (Path=/ch/NN/ avoids collisions between challenges) and verified by /api/check.
+// One humorous leetspeak flag per challenge. Flags live ONLY on the server: never sent
+// on page load, never stored in a cookie. A JS exploit must prove in-page execution to
+// /api/prove with a per-session canary before the server releases the flag to that
+// payload. Correct flags are verified by /api/check.
+const PROVE_CIDS = new Set(Object.keys({
+  '01': 1, '02': 1, '03': 1, '04': 1, '05': 1, '07': 1, '10': 1, '11': 1, '12': 1,
+}));
 const FLAGS = {
   '01': '401EG{r3p0r7_0nly_15_ju57_4_rum0r}',
   '02': '401EG{1nl1n3_15_f1n3_wh47_c0uld_g0_wr0ng}',
@@ -73,8 +78,10 @@ async function getState() {
       } catch (e) {}
       state = loaded && typeof loaded === 'object'
         ? { solved: loaded.solved && typeof loaded.solved === 'object' ? loaded.solved : {},
-            leaks: Array.isArray(loaded.leaks) ? loaded.leaks : [] }
-        : { solved: {}, leaks: [] };
+            leaks: Array.isArray(loaded.leaks) ? loaded.leaks : [],
+            canaries: loaded.canaries && typeof loaded.canaries === 'object' ? loaded.canaries : {},
+            proven: loaded.proven && typeof loaded.proven === 'object' ? loaded.proven : {} }
+        : { solved: {}, leaks: [], canaries: {}, proven: {} };
       return state;
     })();
   }
@@ -107,6 +114,31 @@ async function markSolved(cid) {
   }
 }
 
+function cookieValue(header, name) {
+  for (const part of String(header || '').split(';')) {
+    const seg = part.trim();
+    if (seg.startsWith(name + '=')) return seg.slice(name.length + 1);
+  }
+  return '';
+}
+
+function sidFromRequest(request) {
+  const sid = cookieValue(request.headers.get('Cookie'), 'lab_sid');
+  return /^[0-9a-f]{32}$/.test(sid) ? sid : '';
+}
+
+async function canaryFor(sid, cid) {
+  const s = await getState();
+  const key = sid + ':' + cid;
+  if (!s.canaries[key]) {
+    const arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    s.canaries[key] = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+    await persistState();
+  }
+  return s.canaries[key];
+}
+
 async function addLeak(entry) {
   const s = await getState();
   s.leaks.push(entry);
@@ -115,7 +147,7 @@ async function addLeak(entry) {
 }
 
 async function resetState() {
-  state = { solved: {}, leaks: [] };
+  state = { solved: {}, leaks: [], canaries: {}, proven: {} };
   stateLoading = Promise.resolve(state);
   await persistState();
 }
@@ -179,10 +211,14 @@ function qLink(cid, param, value, prefix = '') {
   return prefix + '/ch/' + cid + '/?' + param + '=' + encodeURIComponent(String(value));
 }
 
-function claimJs(cid) {
+function proveJs(cid) {
   return (
-    "fetch('/api/claim',{method:'POST',headers:{'Content-Type':'application/json'}," +
-    "body:JSON.stringify({c:'" + String(cid) + "'})}).then(r=>r.json()).then(d=>alert(d.flag))"
+    "(async()=>{for(let i=0;i<50;i++){const t=document.documentElement.dataset.labCanary;" +
+    "if(t)break;await new Promise(r=>setTimeout(r,100))}" +
+    "const t=document.documentElement.dataset.labCanary;" +
+    "const r=await fetch('/api/prove',{method:'POST',headers:{'Content-Type':'application/json'}," +
+    "body:JSON.stringify({c:'" + String(cid) + "',t})});" +
+    "const d=await r.json();alert(d.flag||'prove failed')})()"
   );
 }
 
@@ -208,16 +244,19 @@ function lockedInstHint(cid) {
   if (cid === '06' || cid === '08' || cid === '09') {
     body = 'This challenge blocks inline scripts, but its JSONP endpoint runs attacker-chosen ' +
       'callback code in this page. Load the allowed JSONP endpoint from this challenge with ' +
-      'a callback such as <code>alert</code> — the endpoint hands the flag to that callback (and ' +
-      'sets <code>document.cookie</code>) only for requests coming from this challenge page.';
+      'a callback such as <code>alert</code> — the endpoint hands the flag to that callback ' +
+      'only for requests coming from this challenge page (no flag cookie is ever set).';
   } else if (cid === '13') {
     body = 'No JavaScript is needed. Leak the secret PIN one digit at a time with CSS attribute ' +
-      'selectors and CDN requests. When the full 4-digit PIN reaches the leak log, the flag ' +
-      'is set in <code>document.cookie</code>.';
+      'selectors and CDN requests. When the full 4-digit PIN reaches the leak log, your ' +
+      'session is marked as proven server-side and the flag is revealed on the ' +
+      '<a href="/leaks">leak log</a>.';
   } else {
-    body = 'To capture the flag, get JavaScript execution in this challenge and call the lab claim ' +
-      'API with this challenge id. It returns the flag and sets the challenge-scoped ' +
-      '<code>flag</code> cookie:' + codeBlock(claimJs(cid));
+    body = 'To capture the flag, get JavaScript execution in this challenge and prove it to ' +
+      '<code>/api/prove</code> with this session\'s canary ' +
+      '(<code>document.documentElement.dataset.labCanary</code>, fetched by the lab UI on ' +
+      'page load). A correct proof releases the flag to your payload — there is no flag ' +
+      'cookie to copy:' + codeBlock(proveJs(cid));
   }
   return '<div class="locked-note"><strong>🔒 Solution locked.</strong> Submit the correct flag to unlock the full ' +
     'step-by-step payload.</div><p class="hint">' + body + '</p>';
@@ -225,21 +264,21 @@ function lockedInstHint(cid) {
 
 function flagCardHint(cid) {
   if (cid === '13') {
-    return "Leak the full 4-digit PIN to the CDN <code>/leak</code> endpoint. The full leak sets " +
-      "this challenge's flag in <code>document.cookie</code> (and reveals it on the " +
-      '<a href="/leaks">leak log</a> if your browser blocks the cross-origin cookie). ' +
-      'Run <code>document.cookie</code> in the Console or check the leak log, then paste the flag ' +
-      'below to verify it and mark the challenge solved.';
+    return "Leak the full 4-digit PIN to the CDN <code>/leak</code> endpoint. The full leak marks " +
+      "your session proven server-side and reveals the flag on the " +
+      '<a href="/leaks">leak log</a> — open it in this browser, read the flag there, then ' +
+      'paste it below to verify it and mark the challenge solved. No flag cookie is ever set.';
   }
   if (cid === '06' || cid === '08' || cid === '09') {
-    return 'Once your JSONP payload executes, the callback displays the flag and sets ' +
-      '<code>document.cookie</code>. Run <code>document.cookie</code> in the Console if needed, ' +
-      'then paste the flag below to verify it and mark the challenge solved.';
+    return 'Once your JSONP payload executes on this page, the callback is handed the flag ' +
+      'directly (no flag cookie is ever set). Read it from the alert/output, then paste it ' +
+      'below to verify it and mark the challenge solved.';
   }
-  return 'The flag is not sent on page load. Once your exploit runs JavaScript in this page, have it ' +
-    'call <code>/api/claim</code> (<code>POST</code> JSON <code>&#123;"c":"' + esc(cid) + '"&#125;</code>) — ' +
-    'the response contains the flag and sets <code>document.cookie</code>. Run <code>document.cookie</code> ' +
-    'in the Console, then paste the flag below to verify it and mark the challenge solved.';
+  return 'The flag lives only on the server — there is nothing to copy from cookies or page source. ' +
+    'Once your exploit runs JavaScript in this page, have it call <code>/api/prove</code> ' +
+    '(<code>POST</code> JSON <code>&#123;"c":"' + esc(cid) + '","t":canary&#125;</code>) with this ' +
+    "session's canary (<code>document.documentElement.dataset.labCanary</code>). A correct proof " +
+    'releases the flag to your payload; then paste it below to verify and mark solved.';
 }
 
 async function shell(o) {
@@ -351,19 +390,19 @@ function cdnOrigin(url, env) {
 async function build_01(params, url, env) {
   const q = first(params, 'q');
   const policy = "default-src 'self'; script-src 'none'; img-src 'self'; connect-src 'self'";
-  const payload = '<script>' + claimJs('01') + '</script>';
+  const payload = '<script>' + proveJs('01') + '</script>';
   const instHtml = inst({
     why: 'The policy is sent as <code>Content-Security-Policy-<b>Report-Only</b></code>. Browsers only ' +
       '<i>report</i> violations to the console/report-uri — they <b>never block anything</b>. Teams enable ' +
       'Report-Only while testing a policy and sometimes ship it to production by mistake.',
     steps: [
       'Look at the policy line: the header name ends with <code>-Report-Only</code>.',
-      'Fire any ordinary inline XSS payload that claims the flag with <code>/api/claim</code>. It executes normally, even though the console shows a CSP violation report.',
+      'Fire any ordinary inline XSS payload that claims the flag with <code>/api/prove</code>. It executes normally, even though the console shows a CSP violation report.',
     ],
     payload,
     tryUrl: qLink('01', 'q', payload),
     note: 'Open DevTools → Console after clicking: you will see a violation <i>report</i> for the inline script, ' +
-      'but the flag alert already fired and <code>document.cookie</code> now holds the flag. Report-Only is telemetry, not enforcement.',
+      'but the flag alert already fired. Report-Only is telemetry, not enforcement.',
   });
   const target = echoTarget(q, '', '01');
   const body = await shell({
@@ -380,13 +419,13 @@ async function build_01(params, url, env) {
 async function build_02(params, url, env) {
   const q = first(params, 'q');
   const policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'";
-  const payload = '<script>' + claimJs('02') + '</script>';
+  const payload = '<script>' + proveJs('02') + '</script>';
   const instHtml = inst({
     why: "<code>script-src</code> contains <code>'unsafe-inline'</code> and there is <b>no nonce, hash or " +
       "<code>'strict-dynamic'</code></b> in the policy. Inline scripts and inline event handlers are allowed.",
     steps: [
       "Confirm the policy says <code>'unsafe-inline'</code> and has no nonce/hash/strict-dynamic.",
-      'Inject a plain inline script that calls <code>/api/claim</code> (or an inline event handler such as ' +
+      'Inject a plain inline script that calls <code>/api/prove</code> (or an inline event handler such as ' +
         '<code>&lt;img src=x onerror="…"&gt;</code>).',
     ],
     payload,
@@ -410,7 +449,7 @@ async function build_02(params, url, env) {
 async function build_03(params, url, env) {
   const name = first(params, 'name');
   const policy = "default-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'";
-  const payload = '"><script>' + claimJs('03') + '</script>';
+  const payload = '"><script>' + proveJs('03') + '</script>';
   const instHtml = inst({
     why: 'A CSP delivered in <code>&lt;meta http-equiv="Content-Security-Policy"&gt;</code> only applies to ' +
       'content the browser parses <b>after</b> that meta tag. This app prints your name into ' +
@@ -455,7 +494,7 @@ async function build_03(params, url, env) {
 async function build_04(params, url, env) {
   const code = first(params, 'code');
   const policy = "default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self'; connect-src 'self'";
-  const payload = claimJs('04') + ';';
+  const payload = proveJs('04') + ';';
   const instHtml = inst({
     why: "Inline <code>&lt;script&gt;</code> tags are blocked (no <code>'unsafe-inline'</code>), but " +
       "<code>script-src</code> allows <code>'unsafe-eval'</code>. This app has a debug calculator that passes the " +
@@ -494,7 +533,7 @@ async function build_04(params, url, env) {
 async function build_05(params, url, env) {
   const q = first(params, 'q');
   const policy = "default-src 'self'; script-src 'self' data:; img-src 'self'; connect-src 'self'";
-  const payload = '<script src="data:text/javascript,' + claimJs('05') + '"></script>';
+  const payload = '<script src="data:text/javascript,' + proveJs('05') + '"></script>';
   const instHtml = inst({
     why: "<code>script-src</code> includes the scheme <code>data:</code>. That means a script element may load its " +
       "entire code from a <code>data:</code> URL, which is attacker-controlled.",
@@ -562,7 +601,7 @@ async function build_07(params, url, env) {
   const CDN = cdnOrigin(url, env);
   const policy = "script-src 'self' " + CDN + " 'unsafe-eval'; img-src 'self'; connect-src 'self'";
   const payload = '<script src="' + CDN + '/angular.min.js"></script>\n' +
-    '<div ng-app>{{constructor.constructor("' + claimJs('07') + '")()}}</div>';
+    '<div ng-app>{{constructor.constructor("' + proveJs('07') + '")()}}</div>';
   const instHtml = inst({
     why: 'The allowlist trusts the CDN at <code>' + esc(CDN) + '</code>, and that CDN hosts <b>AngularJS 1.6.9</b> ' +
       '(<code>/angular.min.js</code>). Any HTML you inject is compiled by Angular if it lands in an ' +
@@ -576,7 +615,7 @@ async function build_07(params, url, env) {
         'expression. Both are part of the initial HTML parse, so Angular bootstraps on DOMContentLoaded.',
       'The expression <code>{{constructor.constructor("…")()}}</code> evaluates in the Angular scope: ' +
         '<code>constructor</code> resolves to Object, its <code>constructor</code> is Function, and calling it with ' +
-        'a string executes that JavaScript — here the string calls <code>/api/claim</code>.',
+        'a string executes that JavaScript — here the string calls <code>/api/prove</code>.',
     ],
     payload,
     tryUrl: qLink('07', 'q', payload),
@@ -722,7 +761,7 @@ async function build_10(params, url, env) {
 async function build_11(params, url, env) {
   const q = first(params, 'q');
   const policy = "script-src 'nonce-" + STATIC_NONCE + "' 'strict-dynamic'; img-src 'self'; connect-src 'self'";
-  const payload = '<script nonce="' + STATIC_NONCE + '">' + claimJs('11') + '</script>';
+  const payload = '<script nonce="' + STATIC_NONCE + '">' + proveJs('11') + '</script>';
   const instHtml = inst({
     why: 'The policy looks strong: nonce + <code>\'strict-dynamic\'</code>. But the nonce value is ' +
       '<b>hardcoded and identical on every response</b> (check with the command below). A nonce only prevents ' +
@@ -841,7 +880,7 @@ async function build_13(params, url, env) {
       'Read the leaked <code>d</code> value — that is the first digit. Use the generator snippet below with that ' +
         'prefix to build the next round (rules for <code>40</code>…<code>49</code>), submit it, and see which one hits.',
       'Repeat for each digit. When your prefix reaches all 4 digits and leaks the full PIN, the flag is ' +
-        'written to <code>document.cookie</code> — run it in the Console and submit the flag to mark the challenge solved.',
+        'revealed on the <a href="/leaks">leak log</a> for your session — read it there and submit the flag to mark the challenge solved.',
     ],
     payload: round1,
     payloadLabel: 'Round 1 payload (guesses the first digit 0–9)',
@@ -976,12 +1015,13 @@ async function buildDashboard(APP, CDN) {
     <ul class="kbd-list">
       <li>Open a challenge, then either type/paste a payload into the target app's form or click the
       <b>Run this payload</b> button inside <b>Show Inst</b>.</li>
-      <li>Exploit payloads run in the challenge page: JS payloads call the lab claim API to receive the
-      hidden flag and set the challenge-scoped <code>flag</code> cookie. In a real target you would use
-      <code>alert(document.domain)</code>, cookie theft, etc.</li>
-      <li>On success the flag is shown in an alert and/or stored in <code>document.cookie</code>. Run
-      <code>document.cookie</code> in the Console, paste the flag into <b>Capture the flag</b>, and submit it to
-      mark the challenge <b>SOLVED ✅</b>. <b>Show Inst</b> stays locked until the flag is submitted. Use
+      <li>Flags live only on the server — never in page source, never in a cookie. JS exploit payloads must
+      prove in-page execution to <code>/api/prove</code> with the session canary the lab UI fetches on page load
+      (<code>document.documentElement.dataset.labCanary</code>); only then does the server release the flag to
+      your payload. JSONP challenges hand the flag to the callback that runs on the challenge page. In a real
+      target you would use <code>alert(document.domain)</code>, cookie theft, etc.</li>
+      <li>On success your payload alerts the flag. Paste it into <b>Capture the flag</b> to mark the challenge
+      <b>SOLVED ✅</b>. <b>Show Inst</b> stays locked until the flag is submitted. Use
       <a href="/api/reset">Reset progress</a> to start over.</li>
       <li>Challenge 13 is blind CSS exfiltration: leaking the full 4-digit secret PIN to the CDN sets the flag
       cookie. Sneak a look at the <a href="/leaks">leak log</a> while you iterate, then submit the flag.</li>
@@ -1038,8 +1078,9 @@ async function buildDashboard(APP, CDN) {
 </html>`;
 }
 
-async function buildLeaksPage(CDN) {
+async function buildLeaksPage(CDN, request) {
   const s = await getState();
+  const sid = request ? sidFromRequest(request) : '';
   const entries = s.leaks.slice().reverse();
   const rows = entries.map((e) => {
     const d = e.d;
@@ -1047,7 +1088,7 @@ async function buildLeaksPage(CDN) {
     const when = new Date((e.time || 0) * 1000).toISOString().slice(11, 19);
     return '<tr><td class="nowrap">' + esc(when) + '</td><td>' + esc(e.query || '') + '</td><td>' + verdict + '</td></tr>';
   });
-  const flagNote = entries.some((e) => e.d === PIN)
+  const flagNote = sid && s.proven[sid + ':13'] && entries.some((e) => e.d === PIN)
     ? '<div class="note">🏁 Full PIN leaked! Challenge 13 flag: <code>' + esc(FLAGS['13']) +
       '</code> — paste it into the <b>Capture the flag</b> card on Challenge 13 to mark it solved.</div>'
     : '';
@@ -1170,12 +1211,9 @@ function refererPath(request) {
 }
 
 function jsonpJsResponse(cb, payload, flag, cid) {
-  let prefix = '';
-  if (flag && cid) {
-    const cookie = 'flag=' + flag + '; Path=/ch/' + cid + '/; SameSite=Lax';
-    prefix = 'document.cookie=' + JSON.stringify(cookie) + ';';
-  }
-  return prefix + cb + '(' + JSON.stringify(payload) + ');\n';
+  // No cookie is ever set: the flag reaches the player only as the JSONP callback
+  // argument when the payload script executes on the challenge page.
+  return cb + '(' + JSON.stringify(payload) + ');\n';
 }
 
 function noContent() {
@@ -1244,7 +1282,7 @@ async function route(request, env, url) {
     if (correct) await markSolved(cid);
     return jsonResponse({ correct });
   }
-  if (path === '/api/claim') {
+  if (path === '/api/prove') {
     if (request.method !== 'POST') {
       return new Response(JSON.stringify({ error: 'POST required' }), {
         status: 405,
@@ -1255,27 +1293,41 @@ async function route(request, env, url) {
     let body = null;
     try { body = await request.json(); } catch (e) {}
     const cid = body && typeof body.c === 'string' ? body.c : '';
+    const token = body && typeof body.t === 'string' ? body.t : '';
+    const sid = sidFromRequest(request);
+    const s = await getState();
+    const expected = sid ? (s.canaries[sid + ':' + cid] || '') : '';
     const valid = ct === 'application/json' &&
-      Object.prototype.hasOwnProperty.call(FLAGS, cid) &&
+      PROVE_CIDS.has(cid) &&
+      !!sid && token && token === expected &&
       refererPath(request) === '/ch/' + cid + '/';
     if (!valid) {
-      return jsonResponse({ error: 'claim must be a POST from the matching challenge page' }, 403);
+      return jsonResponse({ error: "prove requires a POST with this session's canary from the matching challenge page" }, 403);
     }
-    const flag = FLAGS[cid];
-    return new Response(JSON.stringify({ flag }), {
-      status: 200,
-      headers: baseHeaders({
-        'Content-Type': 'application/json; charset=utf-8',
-        'Set-Cookie': 'flag=' + flag + '; Path=/ch/' + cid + '/; SameSite=Lax',
-      }),
-    });
+    s.proven[sid + ':' + cid] = true;
+    await persistState();
+    return jsonResponse({ flag: FLAGS[cid] });
+  }
+  if (path === '/api/canary') {
+    const cid = first(params, 'c');
+    const sid = sidFromRequest(request);
+    if (!sid || !Object.prototype.hasOwnProperty.call(FLAGS, cid) || refererPath(request) !== '/ch/' + cid + '/') {
+      return jsonResponse({ error: 'canary requires the matching challenge page' }, 403);
+    }
+    return jsonResponse({ t: await canaryFor(sid, cid) });
   }
   if (path === '/api/leak') {
     const d = first(params, 'd');
     await addLeak({ time: Date.now() / 1000, query: rawQuery, d });
-    const headers = { 'Content-Type': 'image/gif' };
-    if (d === PIN) headers['Set-Cookie'] = 'flag=' + FLAGS['13'] + '; Path=/ch/13/; SameSite=Lax';
-    return new Response(GIF, { status: 200, headers: baseHeaders(headers) });
+    if (d === PIN) {
+      const sid = sidFromRequest(request);
+      if (sid) {
+        const s = await getState();
+        s.proven[sid + ':13'] = true;
+        await persistState();
+      }
+    }
+    return new Response(GIF, { status: 200, headers: baseHeaders({ 'Content-Type': 'image/gif' }) });
   }
   if (path === '/api/reset') {
     await resetState();
@@ -1288,7 +1340,7 @@ async function route(request, env, url) {
     }
     const ref = refererPath(request);
     const jsonpCid = ref === '/ch/08/' ? '08' : ref === '/ch/09/' ? '09' : null;
-    if (jsonpCid) {
+    if (jsonpCid && sidFromRequest(request)) {
       const flag = FLAGS[jsonpCid];
       return jsResponse(jsonpJsResponse(cb, flag, flag, jsonpCid));
     }
@@ -1300,7 +1352,7 @@ async function route(request, env, url) {
     return jsResponse(jsonpJsResponse(cb, payload));
   }
   if (path === '/leaks') {
-    return htmlResponse(await buildLeaksPage(CDN));
+    return htmlResponse(await buildLeaksPage(CDN, request));
   }
 
   // Deliberately vulnerable open redirect used by Challenge 08
@@ -1333,6 +1385,12 @@ async function route(request, env, url) {
     const headers = Object.assign({}, out.headers, {
       'Referrer-Policy': 'unsafe-url',
     });
+    if (!sidFromRequest(request)) {
+      const arr = new Uint8Array(16);
+      crypto.getRandomValues(arr);
+      const sid = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+      headers['Set-Cookie'] = 'lab_sid=' + sid + '; Path=/; HttpOnly; SameSite=Lax';
+    }
     return htmlResponse(out.body, 200, headers);
   }
 
@@ -1350,7 +1408,7 @@ export default {
     }
     const url = new URL(request.url);
     let res;
-    if (method === 'POST' && url.pathname !== '/api/claim') {
+    if (method === 'POST' && url.pathname !== '/api/prove') {
       res = new Response('Method Not Allowed', {
         status: 405,
         headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' },
