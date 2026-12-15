@@ -81,6 +81,12 @@ function appOriginFor(request, url, env) {
   if (host === 'localhost' || host === '127.0.0.1') {
     return url.protocol + '//' + host + ':8788';
   }
+  if (host.endsWith('.workers.dev')) {
+    const labels = host.split('.');
+    let name = labels[0];
+    if (name.endsWith('-cdn')) name = name.slice(0, -4);
+    return url.protocol + '//' + name + '.' + labels.slice(1).join('.');
+  }
   if (host.endsWith('-cdn.pages.dev')) {
     return 'https://' + host.slice(0, -'-cdn.pages.dev'.length) + '.pages.dev';
   }

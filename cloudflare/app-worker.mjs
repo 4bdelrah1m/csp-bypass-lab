@@ -248,6 +248,11 @@ function cdnOrigin(url, env) {
   if (host === 'localhost' || host === '127.0.0.1') {
     return url.protocol + '//' + host + ':8789';
   }
+  if (host.endsWith('.workers.dev')) {
+    // <worker>.<subdomain>.workers.dev -> <worker>-cdn.<subdomain>.workers.dev
+    const labels = host.split('.');
+    return url.protocol + '//' + labels[0] + '-cdn.' + labels.slice(1).join('.');
+  }
   if (host.endsWith('.pages.dev')) {
     // Production: <project>.pages.dev. Preview: <hash>.<project>.pages.dev.
     let labels = host.slice(0, -'.pages.dev'.length).split('.');

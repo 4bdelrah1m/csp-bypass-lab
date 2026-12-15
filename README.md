@@ -19,44 +19,57 @@ Press `Ctrl+C` to stop the servers. Progress is in-memory; restarting (or visiti
 
 > ⚠️ This lab is intentionally vulnerable (reflected XSS, `eval()`, JSONP, an open redirect, etc.). It is a teaching lab: never copy these patterns into real apps, and only deploy it where you intend it to be reachable.
 
-## Deploy to Cloudflare Pages (Git integration)
+## Deploy to Cloudflare (Git integration)
 
-The Cloudflare deployment uses **two Pages projects from this same repo**: the app origin and the fake CDN origin. They must be separate origins so the "allowlisted third-party CDN" challenges keep their meaning.
+The Cloudflare deployment uses **two Workers from this same repo**: the app origin and the fake CDN origin. They must be separate origins so the "allowlisted third-party CDN" challenges keep their meaning.
 
-### Project 1 — app
+### Current Cloudflare Workers Builds dashboard (Build command + Deploy command)
+
+**Worker 1 — app**
 
 | Setting | Value |
 |---|---|
-| Project name | `csp-bypass-lab` |
-| Production branch | `main` |
-| Framework preset | `None` |
-| Root directory | leave empty / `(repository root)` |
+| Worker name | `csp-bypass-lab` |
+| Root directory | `/` |
 | **Build command** | `node scripts/build-app.mjs` |
-| **Build output directory** | `dist/app` |
+| **Deploy command** | `npx wrangler deploy` |
+| Build variables | none |
 
-### Project 2 — fake CDN
+**Worker 2 — fake CDN**
 
 | Setting | Value |
 |---|---|
-| Project name | `csp-bypass-lab-cdn` |
-| Production branch | `main` |
-| Framework preset | `None` |
-| Root directory | leave empty / `(repository root)` |
+| Worker name | `csp-bypass-lab-cdn` |
+| Root directory | `/` |
 | **Build command** | `node scripts/build-cdn.mjs` |
-| **Build output directory** | `dist/cdn` |
+| **Deploy command** | `npx wrangler deploy --config wrangler.cdn.toml` |
+| Build variables | none |
 
-After both deployments finish, open **https://csp-bypass-lab.pages.dev**. The app worker automatically uses `https://csp-bypass-lab-cdn.pages.dev` as the fake CDN origin.
+`wrangler.toml` deploys the app Worker; `wrangler.cdn.toml` deploys the fake CDN Worker. Both read static assets from `dist/app` / `dist/cdn` using the `ASSETS` binding.
 
-If you choose different project names, set these environment variables on the Pages projects (then redeploy):
+After both deploy, open **https://csp-bypass-lab.&lt;your-subdomain&gt;.workers.dev**. The app Worker automatically uses `https://csp-bypass-lab-cdn.&lt;your-subdomain&gt;.workers.dev` as the fake CDN origin.
 
-- App project: `CDN_ORIGIN = https://<your-cdn-project>.pages.dev`
-- CDN project: `APP_ORIGIN = https://<your-app-project>.pages.dev`
+If you use different Worker names, set runtime variables (in the Worker's Variables & Secrets settings) and redeploy:
+
+- App Worker: `CDN_ORIGIN = https://<your-cdn-worker>.workers.dev`
+- CDN Worker: `APP_ORIGIN = https://<your-app-worker>.workers.dev`
+
+### Classic Cloudflare Pages projects (alternative)
+
+If you create Pages projects instead of Workers, use **two Pages projects from the same repo**:
+
+| Project | Build command | Build output directory |
+|---|---|---|
+| `csp-bypass-lab` (app) | `node scripts/build-app.mjs` | `dist/app` |
+| `csp-bypass-lab-cdn` (fake CDN) | `node scripts/build-cdn.mjs` | `dist/cdn` |
+
+Use Framework preset `None` and leave Root directory blank. After both deploy, open **https://csp-bypass-lab.pages.dev**.
 
 Deployment notes:
 
-- The app Pages Function serves all dynamic routes (`/ch/01/` … `/ch/13/`, `/api/*`, `/trusted/go`, `/leaks`) and static lab assets. The CDN Pages Function serves `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, and `/leak`.
+- The app Worker serves all dynamic routes (`/ch/01/` … `/ch/13/`, `/api/*`, `/trusted/go`, `/leaks`) and static lab assets. The CDN Worker serves `/jsonp`, `/angular.min.js`, `/evil.js`, `/assets/app.js`, and `/leak`.
 - Challenge 13's `/leak` request hits the CDN origin, which redirects it to the app origin's `/api/leak` so the leak log and solved state stay together.
-- Solved/leak state is kept by the app worker (in-memory + Cloudflare Cache API). Use `/api/reset` to clear it.
+- Solved/leak state is kept by the app Worker (in-memory + Cloudflare Cache API). Use `/api/reset` to clear it.
 - The local `lab.py` server is unchanged and still works offline.
 
 ## How to use it
@@ -98,11 +111,13 @@ csp-lab/
 │   ├── lab.css             # lab UI styling
 │   └── lab.js              # win() helper, status polling, dashboard badges
 ├── cloudflare/
-│   ├── app-worker.mjs      # Pages Function source for the app origin
-│   └── cdn-worker.mjs      # Pages Function source for the fake CDN origin
+│   ├── app-worker.mjs      # Worker source for the app origin
+│   └── cdn-worker.mjs      # Worker source for the fake CDN origin
 ├── scripts/
-│   ├── build-app.mjs       # copies app worker + static assets to dist/app
-│   └── build-cdn.mjs       # copies CDN worker + angular.min.js to dist/cdn
+│   ├── build-app.mjs       # copies app static assets to dist/app
+│   └── build-cdn.mjs       # copies CDN static assets to dist/cdn
+├── wrangler.toml           # Cloudflare Workers config for the app
+├── wrangler.cdn.toml       # Cloudflare Workers config for the fake CDN
 └── README.md
 ```
 
