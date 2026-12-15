@@ -234,8 +234,10 @@ def flag_card_hint(cid):
     if cid == "13":
         return (
             "Leak the full 4-digit PIN to the CDN <code>/leak</code> endpoint. The full leak sets "
-            "this challenge's flag in <code>document.cookie</code>. Run <code>document.cookie</code> in the "
-            "Console, then paste the flag below to verify it and mark the challenge solved."
+            "this challenge's flag in <code>document.cookie</code> (and reveals it on the "
+            "<a href=\"/leaks\">leak log</a> if your browser blocks the cross-origin cookie). "
+            "Run <code>document.cookie</code> in the Console or check the leak log, then paste the flag "
+            "below to verify it and mark the challenge solved."
         )
     if cid in ("06", "08", "09"):
         return (
@@ -1032,6 +1034,10 @@ def build_leaks_page():
         rows_html = '<tr><td colspan="3" class="muted">No leaks yet. Run the round 1 CSS payload on Challenge 13, then come back (this page refreshes automatically).</td></tr>'
     else:
         rows_html = "\n".join(rows)
+    flag_note = ""
+    if any(e.get("d") == PIN for e in entries):
+        flag_note = ('<div class="note">🏁 Full PIN leaked! Challenge 13 flag: <code>' + esc(FLAGS["13"]) +
+                     '</code> — paste it into the <b>Capture the flag</b> card on Challenge 13 to mark it solved.</div>')
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1052,6 +1058,7 @@ def build_leaks_page():
     <p class="lede">Every request that reaches <code>http://localhost:{CDN_PORT}/leak</code> is listed here. This page refreshes every 2 seconds.</p>
     <div class="note">On Challenge 13, each round's CSS matches only the correct prefix and triggers one background-image request.
     Read the leaked <code>d=…</code> value, use it as the prefix for the next round, and repeat until the full 4-digit PIN leaks.</div>
+    {flag_note}
     <table class="leaks-table" style="margin-top:14px">
       <tr><th>Time</th><th>Request query</th><th>Result</th></tr>
       {rows_html}
