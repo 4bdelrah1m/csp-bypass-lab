@@ -105,6 +105,11 @@ function appOriginFor(request, url, env) {
   if (host === 'localhost' || host === '127.0.0.1') {
     return url.protocol + '//' + host + ':8788';
   }
+  // Production custom domain: cdn.csp.egyptorigin.com -> app at csp.egyptorigin.com.
+  // (Stripping the leading "cdn." label works for any <cdn-label>.<app-host> pairing.)
+  if (host.startsWith('cdn.')) {
+    return url.protocol + '//' + host.slice('cdn.'.length);
+  }
   if (host.endsWith('.workers.dev')) {
     const labels = host.split('.');
     let name = labels[0];
@@ -114,7 +119,7 @@ function appOriginFor(request, url, env) {
   if (host.endsWith('-cdn.pages.dev')) {
     return 'https://' + host.slice(0, -'-cdn.pages.dev'.length) + '.pages.dev';
   }
-  return 'https://csp-bypass-lab.pages.dev';
+  return 'https://csp.egyptorigin.com';
 }
 
 async function serveAsset(request, env, assetPath, contentType) {
