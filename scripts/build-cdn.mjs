@@ -13,5 +13,6 @@ copyFileSync(path.join(root, 'cloudflare', 'cdn-worker.mjs'), path.join(out, '_w
 copyFileSync(path.join(root, 'angular.min.js'), path.join(out, 'angular.min.js'));
 
 writeFileSync(path.join(out, '.assetsignore'), '_worker.js\n');
+copyFileSync(path.join(root, 'wrangler.cdn.toml'), path.join(root, 'wrangler.toml'));
 
 console.log('Built Cloudflare Pages CDN ->', path.relative(root, out));

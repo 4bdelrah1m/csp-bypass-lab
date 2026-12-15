@@ -14,5 +14,6 @@ copyFileSync(path.join(root, 'static', 'lab.css'), path.join(out, 'static', 'lab
 copyFileSync(path.join(root, 'static', 'lab.js'), path.join(out, 'static', 'lab.js'));
 
 writeFileSync(path.join(out, '.assetsignore'), '_worker.js\n');
+copyFileSync(path.join(root, 'wrangler.app.toml'), path.join(root, 'wrangler.toml'));
 
 console.log('Built Cloudflare Pages app ->', path.relative(root, out));
